@@ -1,0 +1,39 @@
+# Hourly digest of warning alerts still firing (acknowledged alerts carry
+# status "acknowledged" in Keep, so `status == "firing"` already skips them).
+# Replaces the per-alert warning mails after phase 1b. Phase 1 verifies the
+# `if` expression against a real run (README §Verify).
+workflow:
+  id: notify-digest
+  name: notify-digest
+  description: Hourly e-mail listing the warning alerts that are still firing and unacknowledged.
+  disabled: false
+  triggers:
+    - type: interval
+      value: 3600
+  steps:
+    - name: open-warnings
+      provider:
+        type: keep
+        with:
+          version: 2
+          filter: 'status == "firing" && severity == "warning"'
+          limit: 100
+  actions:
+    - name: email
+      if: "keep.len({{ steps.open-warnings.results }}) > 0"
+      provider:
+        type: smtp
+        config: "{{ providers.smtp_homelab }}"
+        with:
+          from_email: "${SMTP_FROM}"
+          from_name: "cn-alerts"
+          to_email: "${ALERT_EMAIL}"
+          subject: "[digest] {{ keep.len(steps.open-warnings.results) }} warning alert(s) firing"
+          body: |
+            Warning alerts firing and unacknowledged (hourly digest):
+
+            {{#steps.open-warnings.results}}
+            - {{ name }} — {{ host }} ({{ plane }}), since {{ lastReceived }} | triage: {{ triage_status }} {{ triage_summary }}
+            {{/steps.open-warnings.results}}
+
+            Console: ${KEEP_PUBLIC_URL}/alerts/feed

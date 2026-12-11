@@ -1,0 +1,18 @@
+# kaiser.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+kaiser.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7jpgHnBC5SX+NgvW7i5DGLdXmKbqGN93T+F3TFykQ2
+# neptune.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+neptune.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKzuj0qLpWqIZnW2GCg5BrJEmrfN0mklz8m8W2fb73Tn
+# vulcan.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+vulcan.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICu9m4BHuz7yVjaFTVF+nDwEDqax4AFRqsI14/okIVhT
+# pki.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+pki.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJGCVlnQzsBVXr6jLjGWhJeMBDTwRIwIzpv8VPIMMw8
+# passwords.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+passwords.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM8fJMmCPA5xXHkRRgpCuZpVtswcq1Zf2Otn9nd/APWC
+# cerberus.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+cerberus.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICix8NRkWwdXDjVAx+LgNzkxti32b9yQ0QHK/aNcUKIu
+# infra.lan:22 SSH-2.0-OpenSSH_10.0p2 Debian-7+deb13u4
+infra.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHgCDf/2dCRm+ikLwzjc4QY4JJ16vpoYzoeK7Q9RjVff
+# homeiot.lan:22 SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u10
+homeiot.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXxEo56MVyPcqdGTJTQeKQTjzH7ZZy5oj1WYvHJwqSg
+# printer.lan:22 SSH-2.0-OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
+printer.lan ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMjF19XmsRiwQxiskQpVVueOfqueMDqErcWb8P42T8VM

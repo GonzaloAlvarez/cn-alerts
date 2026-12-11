@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""hl — the HolmesGPT tool shim for cn-alerts.
+
+Every custom tool in holmes/toolsets/homelab.yaml runs this script. It talks
+to the triage relay (TRIAGE_URL, X-Triage-Secret) for SSH verbs and Keep
+state, and directly to a plane's Loki for logs. Output is plain text for the
+model; failures are reported as text too (never a traceback).
+
+  hl exec <host> <verb> [args…]
+  hl loki <plane> <stack|-> <container-regex|-> <grep|-> <minutes> <limit>
+  hl keep [filter|-]
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+TRIAGE_URL = os.environ.get("TRIAGE_URL", "http://127.0.0.1:8090").rstrip("/")
+SECRET = os.environ.get("TRIAGE_SECRET", "")
+WORD = re.compile(r"^[A-Za-z0-9@._:/,=+-]{1,200}$")
+MAX_OUT = 60_000
+
+
+def out(text: str) -> None:
+    text = text if len(text) <= MAX_OUT else text[:MAX_OUT] + "\n…[truncated]"
+    sys.stdout.write(text if text.endswith("\n") else text + "\n")
+
+
+def post(path: str, body: dict, timeout: int = 90) -> dict:
+    req = urllib.request.Request(
+        TRIAGE_URL + path,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "X-Triage-Secret": SECRET},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def get(url: str, headers: dict | None = None, timeout: int = 60) -> dict:
+    req = urllib.request.Request(url, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def cmd_exec(argv: list[str]) -> None:
+    if len(argv) < 2:
+        return out("usage: hl exec <host> <verb> [args…]")
+    host, verb, args = argv[0], argv[1], argv[2:]
+    for w in [host, verb, *args]:
+        if not WORD.match(w):
+            return out(f"refused: argument {w!r} contains characters outside [A-Za-z0-9@._:/,=+-]")
+    try:
+        r = post("/exec", {"host": host, "verb": verb, "args": args})
+    except urllib.error.HTTPError as e:
+        return out(f"relay refused ({e.code}): {e.read().decode(errors='replace')[:500]}")
+    except Exception as e:  # noqa: BLE001
+        return out(f"relay unreachable: {e}")
+    text = r.get("stdout", "")
+    if r.get("stderr"):
+        text += "\n[stderr]\n" + r["stderr"]
+    text += f"\n[exit {r.get('exit')}] {host} {verb} {' '.join(args)}"
+    out(text)
+
+
+def cmd_loki(argv: list[str]) -> None:
+    if len(argv) != 6:
+        return out("usage: hl loki <plane> <stack|-> <container|-> <grep|-> <minutes> <limit>")
+    plane, stack, container, grep, minutes, limit = argv
+    base = os.environ.get(f"LOKI_URL_{plane.upper()}")
+    if not base:
+        return out(f"unknown plane {plane!r}; use kaiser or vps")
+    try:
+        minutes = max(1, min(int(minutes), 1440))
+        limit = max(1, min(int(limit), 200))
+    except ValueError:
+        return out("minutes and limit must be integers")
+    sel = []
+    if stack != "-":
+        sel.append(f'stack="{stack}"')
+    if container != "-":
+        sel.append(f'container=~".*{container}.*"')
+    if not sel:
+        sel.append('stack=~".+"')
+    q = "{" + ",".join(sel) + "}"
+    if grep != "-":
+        q += " |= " + json.dumps(grep)
+    now = time.time_ns()
+    params = urllib.parse.urlencode(
+        {"query": q, "limit": limit, "direction": "backward",
+         "start": now - minutes * 60 * 10**9, "end": now}
+    )
+    try:
+        data = get(f"{base.rstrip('/')}/loki/api/v1/query_range?{params}", timeout=60)
+    except Exception as e:  # noqa: BLE001
+        return out(f"loki {plane} query failed: {e}")
+    lines = []
+    for stream in data.get("data", {}).get("result", []):
+        labels = stream.get("stream", {})
+        tag = f'{labels.get("stack", "?")}/{labels.get("container", labels.get("app", "?"))}'
+        for ts, line in stream.get("values", []):
+            t = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(int(ts) / 1e9))
+            lines.append((int(ts), f"{t}Z {tag} {line}"))
+    lines.sort()
+    out(f"query: {q} (last {minutes} min, {len(lines)} lines)\n" + "\n".join(l for _, l in lines[-limit:]))
+
+
+def cmd_keep(argv: list[str]) -> None:
+    flt = argv[0] if argv and argv[0] != "-" else ""
+    try:
+        r = post("/keep/alerts", {"filter": flt})
+    except Exception as e:  # noqa: BLE001
+        return out(f"relay unreachable: {e}")
+    rows = r.get("alerts", [])
+    if not rows:
+        return out("no firing alerts" + (f" matching {flt!r}" if flt else ""))
+    out("\n".join(
+        f'{a.get("severity","?"):8} {a.get("name","?"):32} host={a.get("host","-")} plane={a.get("plane","-")} '
+        f'since={a.get("startsAt","-")} triage={a.get("triage_status","-")} {a.get("triage_summary","")[:120]}'
+        for a in rows))
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        return out(__doc__)
+    sub, rest = sys.argv[1], sys.argv[2:]
+    {"exec": cmd_exec, "loki": cmd_loki, "keep": cmd_keep}.get(sub, lambda _: out(__doc__))(rest)
+
+
+if __name__ == "__main__":
+    main()

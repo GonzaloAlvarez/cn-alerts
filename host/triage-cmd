@@ -1,0 +1,109 @@
+#!/bin/sh
+# triage-cmd — forced command for the cn-alerts `triage` key.
+#
+# Installed on each enrolled host by host/enroll.sh and bound to the
+# `triage@kaiser` public key in ~/.ssh/authorized_keys with
+#   restrict,command="/usr/local/sbin/triage-cmd" ssh-ed25519 …
+# so that key can run exactly the verbs below, nothing else. Read verbs
+# never change state. Write verbs are refused unless the operator created
+# /etc/triage-cmd/write-enabled on this host (phase 3, per host, auditable).
+# Every call is logged to the journal (tag triage-cmd).
+set -u
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+logger -t triage-cmd -- "from=${SSH_CLIENT%% *} cmd=$cmd" 2>/dev/null || true
+
+# shellcheck disable=SC2086
+set -- $cmd
+verb="${1:-}"; [ $# -gt 0 ] && shift
+
+deny() { echo "triage-cmd: denied: $*" >&2; exit 2; }
+ok_word() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9@._:/,=+-]{1,200}$'; }
+for a in "$@"; do ok_word "$a" || deny "bad argument"; done
+[ $# -le 8 ] || deny "too many arguments"
+lines() { n="${1:-100}"; case "$n" in ''|*[!0-9]*) n=100;; esac; [ "$n" -gt 500 ] && n=500; [ "$n" -lt 1 ] && n=1; echo "$n"; }
+need_sudo() { sudo -n true 2>/dev/null || { echo "triage-cmd: sudo -n denied on $(hostname)" >&2; exit 3; }; }
+stack_dir() {
+  for d in "$HOME/$1" "$HOME/dev/$1" "/opt/cloudnet"; do
+    [ -f "$d/docker-compose.yml" ] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+write_enabled() { [ -f /etc/triage-cmd/write-enabled ] || deny "write verbs are disabled on $(hostname) (no /etc/triage-cmd/write-enabled)"; }
+
+case "$verb" in
+  probe) echo ok ;;
+  uptime) uptime; echo "booted: $(uptime -s 2>/dev/null || sysctl -n kern.boottime 2>/dev/null)" ;;
+  top) top -bn1 2>/dev/null | head -25 || top -l 1 | head -25 ;;
+  df) df -hP -x tmpfs -x overlay -x devtmpfs 2>/dev/null || df -h ;;
+  ps) docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Image}}' ;;
+  inspect)
+    [ -n "${1:-}" ] || deny "inspect needs a container"
+    docker inspect "$1" --format 'name={{.Name}} status={{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}-{{end}} restarts={{.RestartCount}} started={{.State.StartedAt}} exit={{.State.ExitCode}} netmode={{.HostConfig.NetworkMode}} image={{.Config.Image}} resolvconf={{.ResolvConfPath}}' || exit 1
+    rc=$(docker inspect "$1" --format '{{.ResolvConfPath}}' 2>/dev/null)
+    if [ -n "$rc" ] && sudo -n grep -q "NO EXTERNAL NAMESERVERS" "$rc" 2>/dev/null; then echo "resolver=EMPTY-SNAPSHOT (recreate needed)"; else echo "resolver=ok"; fi
+    ;;
+  logs)
+    [ -n "${1:-}" ] || deny "logs needs a container"
+    docker logs --tail "$(lines "${2:-}")" "$1" 2>&1 | tail -c 60000 ;;
+  compose-ps)
+    [ -n "${1:-}" ] || deny "compose-ps needs a stack"
+    docker compose -p "$1" ps --all 2>&1 ;;
+  units)
+    systemctl list-units 'docker-compose@*' --all --no-pager --no-legend 2>/dev/null
+    systemctl list-units --state=failed --no-pager --no-legend 2>/dev/null | sed 's/^/FAILED: /' ;;
+  unit-status)
+    [ -n "${1:-}" ] || deny "unit-status needs a unit"
+    systemctl status "$1" --no-pager -l 2>&1 | head -40 ;;
+  journal)
+    [ -n "${1:-}" ] || deny "journal needs a unit"
+    need_sudo; sudo -n journalctl -u "$1" -n "$(lines "${2:-}")" --no-pager 2>&1 | tail -c 60000 ;;
+  nfs-check)
+    echo "== host mounts =="; findmnt -t nfs,nfs4 -o TARGET,SOURCE,FSTYPE,OPTIONS 2>/dev/null || mount | grep -E ' type nfs'
+    echo "== inside containers (paths bound from /home/gonzalo/docker/data/nfs or /mnt) =="
+    docker ps -q | while read -r id; do
+      docker inspect "$id" --format '{{.Name}}{{range .Mounts}}{{if eq .Type "bind"}} {{.Source}}|{{.Destination}}{{end}}{{end}}' | tr ' ' '\n' | {
+        read -r name; name="${name#/}"
+        while IFS='|' read -r src dst; do
+          [ -n "$src" ] || continue
+          case "$src" in /home/gonzalo/docker/data/nfs*|/mnt/*) ;; *) continue ;; esac
+          t=$(docker exec "$name" stat -f -c %T "$dst" 2>/dev/null || echo "?")
+          echo "$name $dst $t"
+        done
+      }
+    done ;;
+  resolv-check)
+    need_sudo
+    echo "== containers with an empty resolver snapshot =="
+    for f in $(sudo -n sh -c 'grep -l "NO EXTERNAL NAMESERVERS" /var/lib/docker/containers/*/resolv.conf 2>/dev/null'); do
+      id=$(basename "$(dirname "$f")"); docker inspect "$id" --format '{{.Name}} {{.State.Status}}' 2>/dev/null | sed 's#^/##'
+    done
+    echo "== containers Exited (255) =="; docker ps -a --filter status=exited --format '{{.Names}} {{.Status}}' | grep '(255)' || echo none ;;
+  netns-check)
+    [ -n "${1:-}" ] || deny "netns-check needs a stack"
+    ts=$(docker ps -q --filter "label=com.docker.compose.project=$1" --filter "name=-ts-" | head -1)
+    [ -n "$ts" ] || { echo "no running ts-* sidecar in project $1"; exit 0; }
+    tsid=$(docker inspect "$ts" --format '{{.Id}}'); echo "sidecar $(docker inspect "$ts" --format '{{.Name}}') id=${tsid%"${tsid#????????????}"}"
+    docker ps -aq --filter "label=com.docker.compose.project=$1" | while read -r c; do
+      nm=$(docker inspect "$c" --format '{{.HostConfig.NetworkMode}} {{.Name}} {{.State.Status}}')
+      case "$nm" in container:*) tgt="${nm#container:}"; tgt="${tgt%% *}"; [ "$tgt" = "$tsid" ] && echo "ok   ${nm#* }" || echo "DRIFT ${nm#* } (points at ${tgt%"${tgt#????????????}"})";; esac
+    done ;;
+  # ── write verbs (phase 3) ────────────────────────────────────────────
+  recreate)
+    write_enabled; [ $# -ge 2 ] || deny "recreate needs <stack> <service…>"
+    stack="$1"; shift; d=$(stack_dir "$stack") || deny "no compose project dir for $stack"
+    cd "$d" && docker compose -p "$stack" up -d --force-recreate --no-deps "$@" 2>&1 ;;
+  restart-unit)
+    write_enabled; case "${1:-}" in docker-compose@*) ;; *) deny "restart-unit only restarts docker-compose@<stack> units";; esac
+    need_sudo; sudo -n systemctl restart "$1" 2>&1 && echo "restarted $1" ;;
+  restart-mount)
+    write_enabled; case "${1:-}" in *.mount) ;; *) deny "restart-mount needs a .mount unit";; esac
+    need_sudo; sudo -n systemctl restart "$1" 2>&1 && findmnt -t nfs,nfs4 -o TARGET,SOURCE,FSTYPE ;;
+  reset-failed)
+    write_enabled; [ -n "${1:-}" ] || deny "reset-failed needs a unit"
+    need_sudo; sudo -n systemctl reset-failed "$1" 2>&1 && echo "reset-failed $1" ;;
+  start-unit)
+    write_enabled; case "${1:-}" in docker-compose@*) ;; *) deny "start-unit only starts docker-compose@<stack> units";; esac
+    need_sudo; sudo -n systemctl start "$1" 2>&1 && systemctl is-active "$1" ;;
+  *) deny "'${verb:-<none>}'" ;;
+esac

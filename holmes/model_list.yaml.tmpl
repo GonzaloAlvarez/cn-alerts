@@ -1,0 +1,11 @@
+# The one model the agent may use (operator decision 2026-12-11: minerva only,
+# no fallback). The alias is unknown to LiteLLM's registry, so the limits are
+# set explicitly (cn-llmrouter row: 491,520 in / 8,192 out).
+${TRIAGE_MODEL}:
+  model: openai/${TRIAGE_MODEL}
+  api_base: ${ROUTER_URL}/v1
+  api_key: open
+  temperature: 0.7
+  max_tokens: 8192
+  custom_args:
+    max_context_size: 491520

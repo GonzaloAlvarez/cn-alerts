@@ -1,0 +1,14 @@
+.env
+certs/*.crt
+!certs/*.crt.example
+keys/*
+!keys/.gitkeep
+data/
+backups/
+textfile/
+keep/rendered/
+holmes/rendered/
+*.bak
+.DS_Store
+__pycache__/
+.pytest_cache/

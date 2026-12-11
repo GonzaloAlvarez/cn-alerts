@@ -1,0 +1,30 @@
+{
+  "type": "json_schema",
+  "json_schema": {
+    "name": "triage_verdict",
+    "strict": true,
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {"type": "string", "description": "Two or three sentences: what is broken and what the evidence shows. Say 'inconclusive' if the tools did not show a cause."},
+        "probable_cause": {"type": "string", "description": "The most likely root cause in one sentence, or 'unknown'."},
+        "evidence": {"type": "array", "items": {"type": "string"}, "description": "Short quotes or numbers from tool outputs that support the conclusion (max 6)."},
+        "suggested_action": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "host": {"type": "string"},
+            "verb": {"type": "string", "description": "One of the write verbs: recreate, restart-unit, restart-mount, reset-failed, start-unit"},
+            "args": {"type": "array", "items": {"type": "string"}},
+            "why": {"type": "string"}
+          },
+          "required": ["host", "verb", "args", "why"]
+        },
+        "confidence": {"type": "number", "description": "0.0-1.0"},
+        "needs_human": {"type": "boolean", "description": "true when a person must look (hardware, data loss risk, unknown cause, anything outside the write verbs)"}
+      },
+      "required": ["summary", "probable_cause", "evidence", "suggested_action", "confidence", "needs_human"]
+    }
+  }
+}

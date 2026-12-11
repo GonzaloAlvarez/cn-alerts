@@ -1,0 +1,499 @@
+# cn-alerts — the homelab's alert console (Keep) and alert-triage agent
+# (HolmesGPT behind the `triage` relay) at https://alerts.lab.gn.al.
+#
+#   Alertmanager (kaiser | VPS | cluster) ─webhook─► keep-backend /alerts/event/prometheus
+#   Keep workflow `triage-agent` ─► triage (127.0.0.1:8090, same netns)
+#   triage ─► holmes /api/chat (model qwen4-minerva via cn-llmrouter) ─► Keep enrichment + e-mail
+#
+# One kaiser sidecar stack (node `alerts`, tag:svc + tag:triage). Keep's UI
+# talks to its backend through its own /backend proxy, so the UI needs one
+# hostname; external API clients (the Alertmanagers, the VPS scrape) use the
+# /v2 path on the same host, stripped by both Traefiks (Keep's Helm shape).
+#
+# Why TS_ACCEPT_DNS=false (unlike the other sidecars): Holmes and Keep need
+# LAN names (prometheus.kaiser.lan, auth.lab.gn.al, llmrouter.lab.gn.al) AND
+# the VPS plane. MagicDNS would replace resolv.conf and break `.lan`; with it
+# off the netns resolves through Technitium, and the VPS plane is addressed
+# by tailnet IP (100.64.0.1:9090/3100). Nothing here needs a *.ts.gn.al name.
+#
+# Pins (all labelled out of kaiser's host-wide Watchtower):
+#   keep-api / keep-ui 0.55.0 — Keep migrates its schema on boot; bump by
+#     editing both tags together after a restore-tested dump (./backups).
+#   holmes 0.49.0 — the HTTP API changes between minors (/api/investigate was
+#     removed); bump deliberately, then scripts/smoke.sh.
+#   postgres 17 major — never floats; a major bump is dump + restore.
+#   scripts/update-check.sh is the notification path for these pins.
+services:
+  # ── Tailscale sidecar: owns the netns shared by Keep, Holmes, the relay, consul-register, promtail ──
+  ts-alerts:
+    image: tailscale/tailscale:latest
+    hostname: ts-alerts
+    cap_add: [NET_ADMIN, SYS_MODULE]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    # Explicit resolvers: Technitium first (10.0.0.250, authoritative for .lan
+    # and the split-horizon lab names), pfSense second. Set here rather than
+    # inherited so a cold boot cannot snapshot an empty resolver (CLAUDE.md §13).
+    dns:
+      - 10.0.0.250
+      - 10.0.0.1
+    volumes:
+      - ts_state:/var/lib/tailscale
+      - ./certs/root_ca.crt:/staging-certs/root_ca.crt:ro
+      - /lib/modules:/lib/modules:ro
+    environment:
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_AUTHKEY=${ALERTS_AUTHKEY}
+      - TS_HOSTNAME=alerts
+      - TS_ACCEPT_DNS=false
+      - TS_AUTH_ONCE=true
+      - TS_USERSPACE=false
+      - TS_TAILSCALED_EXTRA_ARGS=--tun=tailscale0
+      - TS_EXTRA_ARGS=--login-server=https://${HEADSCALE_DOMAIN}
+      - SSL_CERT_DIR=/staging-certs
+    ports:
+      # Loopback publishes for cn-home traefik-lan. Confirmed free on kaiser
+      # 2026-12-11 (`ss -tlnp`): 3005 (Keep UI), 8089 (Keep API, /v2 route),
+      # 5050 (Holmes, operator debugging only), 8090 (relay; /triage route in phase 3).
+      - "127.0.0.1:3005:3000"
+      - "127.0.0.1:8089:8080"
+      - "127.0.0.1:5050:5050"
+      - "127.0.0.1:8090:8090"
+    healthcheck:
+      test: ["CMD-SHELL", "tailscale ip --4 >/dev/null 2>&1"]
+      interval: 10s
+      retries: 30
+      start_period: 30s
+    restart: unless-stopped
+
+  # ── one-shot: system CAs + step-ca root → /shared/ca-bundle.crt (Python/Node clients) ──
+  ca-bundle:
+    image: alpine:3.20
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        n=0
+        until apk add --no-cache ca-certificates >/dev/null 2>&1; do
+          n=$$((n + 1))
+          if [ "$$n" -ge 60 ]; then echo "ca-bundle: apk add failed after $$n tries"; exit 1; fi
+          echo "ca-bundle: waiting for network (try $$n)"; sleep 5
+        done
+        cat /etc/ssl/certs/ca-certificates.crt /step-ca/root_ca.crt > /shared/ca-bundle.crt \
+          && chmod 644 /shared/ca-bundle.crt \
+          && echo "ca-bundle.crt: $$(wc -l < /shared/ca-bundle.crt) lines"
+    volumes:
+      - ./certs/root_ca.crt:/step-ca/root_ca.crt:ro
+      - ca_bundle:/shared
+    restart: "no"
+
+  # ── Keep's database (project bridge, pinned: netns dependents cannot use Docker DNS) ──
+  keep-db:
+    image: postgres:17-alpine
+    environment:
+      - POSTGRES_DB=keep
+      - POSTGRES_USER=keep
+      - POSTGRES_PASSWORD=${KEEP_DB_PASSWORD}
+      - TZ=${TIMEZONE}
+    volumes:
+      - keep_db:/var/lib/postgresql/data
+    networks:
+      default:
+        ipv4_address: 172.30.12.10
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keep -d keep"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  # ── Keep backend (FastAPI + workers). Workflows provisioned from ./keep/rendered/workflows ──
+  keep-backend:
+    image: us-central1-docker.pkg.dev/keephq/keep/keep-api:0.55.0
+    network_mode: "service:ts-alerts"
+    env_file:
+      # KEEP_PROVIDERS JSON (the smtp provider), rendered by setup.sh from .env
+      - ./keep/rendered/providers.env
+    environment:
+      - PORT=8080
+      - KEEP_API_URL=https://alerts.${LAB_DOMAIN}/v2
+      - DATABASE_CONNECTION_STRING=postgresql+psycopg2://keep:${KEEP_DB_PASSWORD}@172.30.12.10:5432/keep
+      - SECRET_MANAGER_TYPE=FILE
+      - SECRET_MANAGER_DIRECTORY=/state
+      - AUTH_TYPE=OIDC
+      - KEEP_OIDC_ISSUER=https://auth.${LAB_DOMAIN}/application/o/alerts/
+      - KEEP_OIDC_CLIENT_ID=${KEEP_OIDC_CLIENT_ID}
+      - KEEP_OIDC_ADMIN_ROLES=infra-admins
+      - KEEP_OIDC_NOC_ROLES=observability
+      - KEEP_OIDC_GROUPS_CLAIM=groups
+      - KEEP_OIDC_TOKEN_TYPE=id_token
+      - KEEP_OIDC_AUTO_CREATE_USER=true
+      # name:role:secret — roles verified in keep/identitymanager/rbac.py
+      # (webhook = write:alert, noc = read:*). One key per Alertmanager so a
+      # plane can be revoked alone; the relay writes with `triage`, reads with
+      # `triage-read`; the VPS scrape of /metrics uses `metrics`.
+      - KEEP_DEFAULT_API_KEYS=am-kaiser:webhook:${KEEP_KEY_AM_KAISER},am-vps:webhook:${KEEP_KEY_AM_VPS},am-cluster:webhook:${KEEP_KEY_AM_CLUSTER},triage:webhook:${KEEP_KEY_TRIAGE},triage-read:noc:${KEEP_KEY_TRIAGE_READ},metrics:noc:${KEEP_KEY_METRICS}
+      - KEEP_WORKFLOWS_DIRECTORY=/workflows
+      - KEEP_METRICS=true
+      - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
+      - KEEP_API_WORKERS=2
+      - PUSHER_DISABLED=true
+      - POSTHOG_DISABLED=true
+      - SENTRY_DISABLED=true
+      - LOG_LEVEL=INFO
+      - REQUESTS_CA_BUNDLE=/shared/ca-bundle.crt
+      - SSL_CERT_FILE=/shared/ca-bundle.crt
+      - TZ=${TIMEZONE}
+    volumes:
+      - ./data/keep-state:/state
+      - ./keep/rendered/workflows:/workflows:ro
+      - ca_bundle:/shared:ro
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthcheck', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
+    depends_on:
+      ts-alerts:
+        condition: service_healthy
+      keep-db:
+        condition: service_healthy
+      ca-bundle:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ── Keep UI (Next.js). Browser → /backend proxy → API_URL on loopback ──
+  keep-frontend:
+    image: us-central1-docker.pkg.dev/keephq/keep/keep-ui:0.55.0
+    network_mode: "service:ts-alerts"
+    environment:
+      - API_URL=http://127.0.0.1:8080
+      - NEXTAUTH_URL=https://alerts.${LAB_DOMAIN}
+      - NEXTAUTH_SECRET=${NEXTAUTH_SECRET}
+      - AUTH_TYPE=OIDC
+      - KEEP_OIDC_ISSUER=https://auth.${LAB_DOMAIN}/application/o/alerts/
+      - KEEP_OIDC_CLIENT_ID=${KEEP_OIDC_CLIENT_ID}
+      - KEEP_OIDC_CLIENT_SECRET=${KEEP_OIDC_CLIENT_SECRET}
+      - KEEP_OIDC_SCOPES=openid email profile groups offline_access
+      - KEEP_OIDC_ADMIN_ROLES=infra-admins
+      - KEEP_OIDC_NOC_ROLES=observability
+      - KEEP_OIDC_TOKEN_TYPE=id_token
+      - PUSHER_DISABLED=true
+      - POSTHOG_DISABLED=true
+      - SENTRY_DISABLED=true
+      - NODE_EXTRA_CA_CERTS=/certs/root_ca.crt
+      - TZ=${TIMEZONE}
+    volumes:
+      - ./certs/root_ca.crt:/certs/root_ca.crt:ro
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      ts-alerts:
+        condition: service_healthy
+      keep-backend:
+        condition: service_started
+    restart: unless-stopped
+
+  # ── HolmesGPT HTTP server: the investigator. LLM = one cn-llmrouter row ──
+  holmes:
+    image: us-central1-docker.pkg.dev/genuine-flight-317411/devel/holmes:0.49.0
+    network_mode: "service:ts-alerts"
+    entrypoint: ["python", "-u", "server.py"]
+    environment:
+      - HOLMES_API_KEY=${HOLMES_API_KEY}
+      - MODEL=${TRIAGE_MODEL}
+      - MODEL_LIST_FILE_LOCATION=/root/.holmes/model_list.yaml
+      - OPENAI_API_BASE=${ROUTER_URL}/v1
+      - OPENAI_API_KEY=open
+      - TOOL_MEMORY_LIMIT_MB=800
+      - LOG_LEVEL=INFO
+      - SSL_CERT_FILE=/shared/ca-bundle.crt
+      - REQUESTS_CA_BUNDLE=/shared/ca-bundle.crt
+      - CURL_CA_BUNDLE=/shared/ca-bundle.crt
+      # for /tools/hl (custom toolsets): logs, Keep state and SSH verbs via the relay
+      - TRIAGE_URL=http://127.0.0.1:8090
+      - TRIAGE_SECRET=${TRIAGE_SECRET}
+      - LOKI_URL_KAISER=${LOKI_URL_KAISER}
+      - LOKI_URL_VPS=${LOKI_URL_VPS}
+      - TZ=${TIMEZONE}
+    volumes:
+      - ./holmes/rendered/config.yaml:/root/.holmes/config.yaml:ro
+      - ./holmes/rendered/model_list.yaml:/root/.holmes/model_list.yaml:ro
+      - ./holmes/toolsets:/etc/holmes/toolsets:ro
+      - ./holmes/skills:/skills:ro
+      - ./holmes/bin:/tools:ro
+      - ca_bundle:/shared:ro
+    labels:
+      - com.centurylinklabs.watchtower.enable=false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5050/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
+    depends_on:
+      ts-alerts:
+        condition: service_healthy
+      ca-bundle:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ── triage relay: queue, policy, storm control, minerva check, write-back, SSH custody ──
+  triage:
+    build: ./triage
+    image: cn-alerts-triage:local
+    network_mode: "service:ts-alerts"
+    environment:
+      - KEEP_URL=http://127.0.0.1:8080
+      - KEEP_PUBLIC_URL=https://alerts.${LAB_DOMAIN}
+      - KEEP_KEY_TRIAGE=${KEEP_KEY_TRIAGE}
+      - KEEP_KEY_TRIAGE_READ=${KEEP_KEY_TRIAGE_READ}
+      - HOLMES_URL=http://127.0.0.1:5050
+      - HOLMES_API_KEY=${HOLMES_API_KEY}
+      - TRIAGE_MODEL=${TRIAGE_MODEL}
+      - ROUTER_URL=${ROUTER_URL}
+      - TRIAGE_SECRET=${TRIAGE_SECRET}
+      - TRIAGE_COOLDOWN_HOURS=${TRIAGE_COOLDOWN_HOURS:-6}
+      - TRIAGE_MAX_RUNS_PER_HOUR=${TRIAGE_MAX_RUNS_PER_HOUR:-6}
+      - TRIAGE_STORM_N=${TRIAGE_STORM_N:-5}
+      - TRIAGE_STORM_WINDOW_MIN=${TRIAGE_STORM_WINDOW_MIN:-10}
+      - TRIAGE_RUN_TIMEOUT_MIN=${TRIAGE_RUN_TIMEOUT_MIN:-20}
+      - TRIAGE_DEFER_RECHECK_MIN=${TRIAGE_DEFER_RECHECK_MIN:-15}
+      - TRIAGE_DEFER_MAX_HOURS=${TRIAGE_DEFER_MAX_HOURS:-12}
+      - TRIAGE_WATCHDOG_STALE_MIN=${TRIAGE_WATCHDOG_STALE_MIN:-15}
+      - TRIAGE_WRITE_ENABLED=${TRIAGE_WRITE_ENABLED:-false}
+      - SMTP_HOST=${SMTP_HOST}
+      - SMTP_PORT=${SMTP_PORT}
+      - SMTP_FROM=${SMTP_FROM}
+      - SMTP_USERNAME=${SMTP_USERNAME}
+      - SMTP_PASSWORD=${SMTP_PASSWORD}
+      - ALERT_EMAIL=${ALERT_EMAIL}
+      - SSL_CERT_FILE=/shared/ca-bundle.crt
+      - REQUESTS_CA_BUNDLE=/shared/ca-bundle.crt
+      - TZ=${TIMEZONE}
+    volumes:
+      - ./data/triage:/data
+      - ./keys:/keys:ro
+      - ./triage/policy.yml:/app/policy.yml:ro
+      - ./triage/prompts:/app/prompts:ro
+      - ./triage/schema.json:/app/schema.json:ro
+      - ./textfile:/textfile:ro
+      - ca_bundle:/shared:ro
+    labels:
+      # locally built image — Watchtower would try (and fail) to pull it
+      - com.centurylinklabs.watchtower.enable=false
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5)\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      ts-alerts:
+        condition: service_healthy
+      ca-bundle:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ── Consul self-registration: alerts.lab.gn.al (UI) + the /v2 API path via traefik-lab ──
+  consul-register:
+    image: curlimages/curl:8.8.0
+    network_mode: "service:ts-alerts"
+    environment:
+      - CONSUL_ADDR=http://${INFRA_VPS_TAILNET_IP}:8500
+      - TAILNET_HOST=alerts.${TAILNET_DOMAIN}
+      - LAB_DOMAIN=${LAB_DOMAIN}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        # register NAME PORT RULE [EXTRA_TAGS_JSON]
+        register() {
+          NAME=$$1; PORT=$$2; RULE=$$3; EXTRA=$${4:-}
+          PAYLOAD=$$(cat <<JSON
+        {
+          "Name": "$$NAME",
+          "ID": "$$NAME-alerts",
+          "Address": "$$TAILNET_HOST",
+          "Port": $$PORT,
+          "Tags": [
+            "traefik.enable=true",
+            "traefik.http.routers.$$NAME.rule=$$RULE",
+            "traefik.http.routers.$$NAME.entrypoints=websecure",
+            "traefik.http.routers.$$NAME.tls=true",
+            "traefik.http.routers.$$NAME.tls.certresolver=dns"$$EXTRA
+          ],
+          "Check": {
+            "TCP": "$$TAILNET_HOST:$$PORT",
+            "Interval": "10s",
+            "DeregisterCriticalServiceAfter": "2m"
+          }
+        }
+        JSON
+          )
+          curl -sf -X PUT "$$CONSUL_ADDR/v1/agent/service/register" \
+               -H "Content-Type: application/json" -d "$$PAYLOAD" >/dev/null \
+            && echo "registered $$NAME (:$$PORT) $$RULE" \
+            || echo "FAILED to register $$NAME" >&2
+        }
+        while true; do
+          register alerts 3000 "Host(\`alerts.$$LAB_DOMAIN\`)"
+          # API on the same host under /v2 (stripped) — longer rule wins priority
+          register alerts-api 8080 "Host(\`alerts.$$LAB_DOMAIN\`) && PathPrefix(\`/v2\`)" \
+            ',"traefik.http.routers.alerts-api.middlewares=alerts-v2strip","traefik.http.middlewares.alerts-v2strip.stripprefix.prefixes=/v2"'
+          sleep 60
+        done
+    depends_on:
+      ts-alerts:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── promtail: ship this stack's container logs to the VPS Loki ──
+  promtail:
+    image: grafana/promtail:3.4.2
+    network_mode: "service:ts-alerts"
+    command: ["-config.file=/etc/promtail/promtail.yml", "-config.expand-env=true"]
+    volumes:
+      - ./promtail/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - INFRA_VPS_TAILNET_IP=${INFRA_VPS_TAILNET_IP}
+    depends_on:
+      ts-alerts:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── app-consistent dumps of the keep database (every 12 h, local retention) ──
+  pg-dump:
+    image: prodrigestivill/postgres-backup-local:17
+    environment:
+      - POSTGRES_HOST=172.30.12.10
+      - POSTGRES_DB=keep
+      - POSTGRES_USER=keep
+      - POSTGRES_PASSWORD=${KEEP_DB_PASSWORD}
+      - POSTGRES_EXTRA_OPTS=--format=custom --compress=6
+      - SCHEDULE=@every 12h
+      - BACKUP_KEEP_DAYS=14
+      - BACKUP_KEEP_WEEKS=8
+      - BACKUP_KEEP_MONTHS=6
+      - HEALTHCHECK_PORT=8080
+      - TZ=${TIMEZONE}
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      keep-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── offen: weekly off-site tar (Sun 06:00 — paperless 05:30 is the last sibling) ──
+  backup:
+    image: offen/docker-volume-backup:v2.43.4
+    environment:
+      - BACKUP_CRON_EXPRESSION=0 6 * * 0
+      - BACKUP_FILENAME=alerts-%Y-%m-%dT%H-%M-%S.tar.gz
+      - BACKUP_RETENTION_DAYS=56
+      - AWS_S3_BUCKET_NAME=${BACKUP_S3_BUCKET}
+      - AWS_ACCESS_KEY_ID=${BACKUP_AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${BACKUP_AWS_SECRET_ACCESS_KEY}
+      - AWS_S3_REGION=${BACKUP_AWS_REGION}
+      - AWS_S3_PATH=alerts/
+      - WEBDAV_URL=${BACKUP_WEBDAV_URL}
+      - WEBDAV_PATH=/alerts/
+      - WEBDAV_USERNAME=${BACKUP_WEBDAV_USER}
+      - WEBDAV_PASSWORD=${BACKUP_WEBDAV_PASSWORD}
+      - NOTIFICATION_URLS=smtp://${SMTP_USERNAME}:${SMTP_PASSWORD}@${SMTP_HOST}:${SMTP_PORT}/?from=${SMTP_FROM}&to=${ALERT_EMAIL}&starttls=yes
+      - NOTIFICATION_LEVEL=info
+      - TZ=${TIMEZONE}
+    volumes:
+      - ./backups:/backup/pg-dumps:ro
+      - ./data/keep-state:/backup/keep-state:ro
+      - ./data/triage:/backup/triage:ro
+    restart: unless-stopped
+
+  # ── ts-alerts watchdog: force-recreate dependents on netns drift (copied whole from cn-llmrouter) ──
+  ts-alerts-watchdog:
+    image: docker:cli
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${PWD}:${PWD}
+    working_dir: ${PWD}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        until apk add --no-cache docker-cli-compose >/dev/null 2>&1; do echo "[watchdog] waiting for network to install docker-cli-compose"; sleep 5; done
+        DEPS="keep-backend keep-frontend holmes triage consul-register promtail"
+        ACTION_THRESHOLD=3
+        ACTION_COUNT=0
+        echo "[watchdog] ready, polling dependents every 10s ($$DEPS), drift threshold $$ACTION_THRESHOLD polls"
+        while true; do
+          TS_ID=$$(docker inspect cn-alerts-ts-alerts-1 --format "{{.Id}}" 2>/dev/null || true)
+          if [ -n "$$TS_ID" ]; then
+            NEED_RECREATE=""
+            NEED_START=""
+            for dep in $$DEPS; do
+              INFO=$$(docker inspect cn-alerts-$$dep-1 --format "{{.HostConfig.NetworkMode}} {{.State.Status}}" 2>/dev/null || true)
+              [ -n "$$INFO" ] || continue
+              DEP_NM=$$(echo "$$INFO" | awk "{print \$$1}")
+              DEP_STATUS=$$(echo "$$INFO" | awk "{print \$$2}")
+              DEP_TARGET=$${DEP_NM#container:}
+              if [ "$$DEP_TARGET" != "$$TS_ID" ]; then
+                NEED_RECREATE="$$NEED_RECREATE $$dep"
+              elif [ "$$DEP_STATUS" != "running" ]; then
+                NEED_START="$$NEED_START $$dep"
+              fi
+            done
+            if [ -n "$$NEED_RECREATE" ] || [ -n "$$NEED_START" ]; then
+              ACTION_COUNT=$$((ACTION_COUNT + 1))
+              if [ "$$ACTION_COUNT" -ge "$$ACTION_THRESHOLD" ]; then
+                if [ -n "$$NEED_RECREATE" ]; then
+                  echo "[watchdog] persistent drift on:$$NEED_RECREATE -- recreating"
+                  docker compose -p cn-alerts up -d --force-recreate --no-deps $$NEED_RECREATE \
+                    && echo "[watchdog] recreate OK" || echo "[watchdog] recreate FAILED"
+                fi
+                if [ -n "$$NEED_START" ]; then
+                  echo "[watchdog] persistent stopped on:$$NEED_START -- starting"
+                  docker compose -p cn-alerts start $$NEED_START \
+                    && echo "[watchdog] start OK" || echo "[watchdog] start FAILED"
+                fi
+                ACTION_COUNT=0
+              else
+                echo "[watchdog] action pending (drift:$$NEED_RECREATE start:$$NEED_START count=$$ACTION_COUNT/$$ACTION_THRESHOLD)"
+              fi
+            else
+              ACTION_COUNT=0
+            fi
+          fi
+          sleep 10
+        done
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      driver: default
+      config:
+        # 172.30.12.0/24 — fleet-wide sequence: roms .0, fitness .1, books .2,
+        # librechat .3, exercises .4, nvr .5, printer .6, llmrouter .7,
+        # paperless .8, opencloud .9, gitlab .10, vulcan .11. Pins live below
+        # .128; the dynamic range is the upper half so they cannot collide.
+        - subnet: 172.30.12.0/24
+          ip_range: 172.30.12.128/25
+
+volumes:
+  ts_state:
+  keep_db:
+  ca_bundle:

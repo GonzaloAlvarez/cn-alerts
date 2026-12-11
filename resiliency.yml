@@ -1,0 +1,13 @@
+# amun-docker resiliency manifest — installs a docker-compose@cn-alerts boot
+# unit + an /etc/cron.d reconcile job + the daily release check. See the
+# amun-docker README. No NFS: all state is local (Postgres volume, ./data).
+boot:
+  enabled: true
+reconcile:
+  enabled: true
+  schedule: "*/5 * * * *"
+cron:
+  # Keep and HolmesGPT are pinned (invisible to Watchtower); this writes
+  # textfile/releases.prom, which the relay serves on /metrics so the VPS
+  # plane can raise CnAlertsReleaseAvailable (info, humans-only).
+  - { name: update-check, schedule: "15 5 * * *", script: scripts/update-check.sh }

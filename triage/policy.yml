@@ -1,0 +1,81 @@
+# cn-alerts triage policy — the ONE place that says which alerts the agent
+# may look at, how often, and (phase 3) which fixes a person may approve.
+# A Prometheus rule label `agent: none|investigate|remediate` overrides the
+# defaults below when present (opt-in per rule; no bulk edit of the rule files).
+
+planes: [kaiser, vps]
+
+defaults:
+  by_severity: { critical: investigate, warning: investigate, info: none }
+  # the cluster plane is not wired yet; keep it quiet when it is
+  by_plane: { cluster: none }
+
+label_override: agent
+
+# Regexes on the alert name. Matching alerts are never handed to the agent:
+# they need a person (phone, tokens, certificates, hardware, disk space) or
+# they are about this stack itself.
+humans_only:
+  - '^Sms'
+  - '^AgentToken'
+  - '^TailnetCertExpiringSoon$'
+  - 'GitLab.*(Update|Token|PublicOnly)'
+  - '^Printer(Toner|Drum|Needs|Replacement)'
+  - '^Pi(Undervoltage|Throttled)'
+  - '^(SmartFailingDrive|VulcanDriveSectorErrors)$'
+  - '(DiskSpace|VolumeFilling|VolumeCritical|HomeFilling|HomeCritical|StorageLow)'
+  - '^Watchdog$'
+  - '^(KeepDown|KeepWebhookFailing|TriageRelayDown|TriageFailures|TriageDeferredLong|HolmesDown|CnAlertsReleaseAvailable)$'
+
+cooldown:
+  default_hours: 6
+  by_alertname:
+    BlackboxProbeFailed: 2
+    TailnetIngressProbeFailed: 2
+    K8sIngressProbeFailed: 2
+
+# Alerts that describe one thing from two planes: one investigation per window.
+correlate:
+  - { key: raidnas, names: [RaidnasSnmpDown, RaidnasUnreachable, RaidnasScrapeDurationHigh], window_min: 30 }
+
+# SSH targets the relay may open (names resolve through Technitium inside the
+# netns). Only enrolled hosts accept the triage key anyway.
+hosts:
+  kaiser: kaiser.lan
+  neptune: neptune.lan
+  vulcan: vulcan.lan
+  pki: pki.lan
+  passwords: passwords.lan
+  cerberus: cerberus.lan
+  infra: infra.lan
+  homeiot: homeiot.lan
+  printer: printer.lan
+
+# Sidecar node names (the `host` label on the vps plane) → the host they run on.
+host_aliases:
+  torrent: kaiser
+  arr: kaiser
+  jellyfin: kaiser
+  roms: kaiser
+  fitness: kaiser
+  books: kaiser
+  chat: kaiser
+  exercises: kaiser
+  llmrouter: kaiser
+  docs: kaiser
+  drive: kaiser
+  alerts: kaiser
+  nvr: cerberus
+  gitlab: vulcan
+  vault: passwords
+  ha: homeiot
+  infra-exit: infra
+  infra-mullvad: infra
+
+verbs:
+  read: [ps, inspect, logs, compose-ps, units, unit-status, journal, df, nfs-check, resolv-check, netns-check, uptime, top, probe]
+  write: [recreate, restart-unit, restart-mount, reset-failed, start-unit]
+
+# Phase 3: alert-name regex → write verbs a person may approve for it.
+# Empty until phase 3 starts; the relay refuses every proposal otherwise.
+remediation: {}

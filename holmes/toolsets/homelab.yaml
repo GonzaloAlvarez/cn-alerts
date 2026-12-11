@@ -1,0 +1,67 @@
+# Custom HolmesGPT toolsets for the homelab. Every command runs /tools/hl,
+# which talks to the triage relay (TRIAGE_URL + X-Triage-Secret). Parameters
+# are passed as positional words; `hl` validates them and the relay / the
+# host-side triage-cmd dispatcher are the real guards.
+toolsets:
+  homelab/observability:
+    description: "Container logs (Loki) and the current alert state (Keep) for the kaiser and vps planes"
+    prerequisites:
+      - env: [TRIAGE_URL, TRIAGE_SECRET, LOKI_URL_KAISER, LOKI_URL_VPS]
+    tools:
+      - name: loki_logs
+        description: >-
+          Recent container logs from a plane's Loki. plane: kaiser (LAN hosts: kaiser's own
+          containers, neptune, pki, vulcan, cerberus via host promtails) or vps (every tailnet
+          sidecar stack and the VPS). stack: compose project such as cn-media (or - for any).
+          container: container name regex (or -). grep: substring to filter on (or -).
+          minutes: look-back window (max 1440). limit: max lines (max 200).
+        command: /tools/hl loki {{ plane }} {{ stack }} {{ container }} {{ grep }} {{ minutes }} {{ limit }}
+      - name: keep_alerts
+        description: >-
+          Alerts currently firing in Keep across every plane (name, host, plane, severity,
+          since, triage status). filter: substring matched against name or host, or - for all.
+        command: /tools/hl keep {{ filter }}
+  homelab/hosts:
+    description: "Read-only inspection of homelab hosts through restricted SSH verbs (kaiser, neptune, vulcan, pki, passwords, cerberus, infra, homeiot, printer). Nothing here changes state."
+    prerequisites:
+      - env: [TRIAGE_URL, TRIAGE_SECRET]
+    tools:
+      - name: host_docker_ps
+        description: "docker ps -a on a host: every container with status and image"
+        command: /tools/hl exec {{ host }} ps
+      - name: host_inspect
+        description: "One container's state, health, restart count, network mode (sidecar namespace) and whether it snapshotted an empty resolver"
+        command: /tools/hl exec {{ host }} inspect {{ container }}
+      - name: host_logs
+        description: "Last N lines (1-500) of a container's logs"
+        command: /tools/hl exec {{ host }} logs {{ container }} {{ lines }}
+      - name: host_compose_ps
+        description: "docker compose ps for a stack (compose project name, e.g. cn-media)"
+        command: /tools/hl exec {{ host }} compose-ps {{ stack }}
+      - name: host_units
+        description: "The docker-compose@<stack> boot units on the host and their state"
+        command: /tools/hl exec {{ host }} units
+      - name: host_unit_status
+        description: "systemctl status of one systemd unit (e.g. docker-compose@cn-media, home-gonzalo-docker-data-nfs.mount)"
+        command: /tools/hl exec {{ host }} unit-status {{ unit }}
+      - name: host_journal
+        description: "journalctl -u <unit>, last N lines (1-500)"
+        command: /tools/hl exec {{ host }} journal {{ unit }} {{ lines }}
+      - name: host_df
+        description: "Filesystem usage on the host"
+        command: /tools/hl exec {{ host }} df
+      - name: host_nfs_check
+        description: "NFS mounts on the host and the filesystem type each NFS-consuming container sees inside (nfs = good, ext2/ext3/overlay = the container is bound to a local placeholder and must be recreated)"
+        command: /tools/hl exec {{ host }} nfs-check
+      - name: host_resolver_check
+        description: "Containers that snapshotted an empty resolver at boot (every external lookup SERVFAILs until they are recreated) and containers in Exited (255)"
+        command: /tools/hl exec {{ host }} resolv-check
+      - name: host_netns_check
+        description: "Sidecar namespace drift for a stack: dependents still attached to a dead ts-* namespace (they have tailscale0 but reach nothing)"
+        command: /tools/hl exec {{ host }} netns-check {{ stack }}
+      - name: host_uptime
+        description: "uptime and load average — shows whether the host rebooted recently (power loss)"
+        command: /tools/hl exec {{ host }} uptime
+      - name: host_top
+        description: "Top processes by CPU and memory"
+        command: /tools/hl exec {{ host }} top

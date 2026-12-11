@@ -1,0 +1,39 @@
+# Provisioned into Keep from KEEP_WORKFLOWS_DIRECTORY (rendered by setup.sh;
+# ${RELAY_URL} and ${TRIAGE_SECRET} are substituted). Every Prometheus alert
+# event is handed to the relay, which is idempotent on (fingerprint, status,
+# startsAt) and applies triage/policy.yml — so this workflow stays dumb and
+# the policy has one home. The relay answers 202 at once; nothing blocks here.
+workflow:
+  id: triage-agent
+  name: triage-agent
+  description: Hand every Prometheus alert event to the cn-alerts triage relay (policy, queueing and the agent run happen there).
+  disabled: false
+  triggers:
+    - type: alert
+      cel: source.contains("prometheus")
+  actions:
+    - name: relay
+      provider:
+        type: http
+        with:
+          url: "${RELAY_URL}/keep"
+          method: POST
+          headers:
+            Content-Type: application/json
+            X-Triage-Secret: "${TRIAGE_SECRET}"
+          body:
+            fingerprint: "{{ alert.fingerprint }}"
+            name: "{{ alert.name }}"
+            status: "{{ alert.status }}"
+            severity: "{{ alert.severity }}"
+            plane: "{{ alert.plane }}"
+            host: "{{ alert.host }}"
+            instance: "{{ alert.instance }}"
+            stack: "{{ alert.stack }}"
+            job: "{{ alert.job }}"
+            agent: "{{ alert.agent }}"
+            summary: "{{ alert.summary }}"
+            description: "{{ alert.description }}"
+            startsAt: "{{ alert.startsAt }}"
+            lastReceived: "{{ alert.lastReceived }}"
+            url: "{{ alert.url }}"

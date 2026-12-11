@@ -1,0 +1,33 @@
+# One e-mail per status transition (firing → resolved) of a critical alert.
+# This is what replaces Alertmanager's 4-hourly repeat mails after phase 1b.
+# `only_on_change: [status]` is documented; phase 1 verifies with a synthetic
+# alert that the FIRST event of a new alert triggers it too (README §Verify).
+workflow:
+  id: notify-critical
+  name: notify-critical
+  description: E-mail the operator once when a critical Prometheus alert starts firing and once when it resolves.
+  disabled: false
+  triggers:
+    - type: alert
+      cel: source.contains("prometheus") && severity == "critical"
+      only_on_change:
+        - status
+  actions:
+    - name: email
+      provider:
+        type: smtp
+        config: "{{ providers.smtp_homelab }}"
+        with:
+          from_email: "${SMTP_FROM}"
+          from_name: "cn-alerts"
+          to_email: "${ALERT_EMAIL}"
+          subject: "[{{ alert.status }}] {{ alert.name }} — {{ alert.host }} ({{ alert.plane }})"
+          body: |
+            {{ alert.name }} is {{ alert.status }} on {{ alert.host }} ({{ alert.plane }} plane, severity {{ alert.severity }}).
+
+            {{ alert.summary }}
+
+            {{ alert.description }}
+
+            Keep: ${KEEP_PUBLIC_URL}/alerts/feed?fingerprint={{ alert.fingerprint }}
+            Triage: {{ alert.triage_status }} {{ alert.triage_summary }}

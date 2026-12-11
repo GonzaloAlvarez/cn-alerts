@@ -1,0 +1,33 @@
+# HolmesGPT server config (rendered by setup.sh → holmes/rendered/config.yaml).
+# One model, two planes, no shell: everything the agent can do is a declared
+# tool (built-in Prometheus toolset per plane + the homelab toolsets in
+# toolsets/homelab.yaml, which go through the relay for logs, Keep and SSH).
+model: ${TRIAGE_MODEL}
+max_steps: 40
+custom_skill_paths:
+  - /skills
+custom_toolsets:
+  - /etc/holmes/toolsets/homelab.yaml
+toolsets:
+  # Enabled by default upstream; never in server mode here — the relay's
+  # restricted SSH verbs are the only way to look at a host.
+  bash:
+    enabled: false
+  prometheus/metrics:
+    enabled: true
+    config:
+      instances:
+        - name: kaiser
+          prometheus_url: ${PROM_URL_KAISER}
+        - name: vps
+          prometheus_url: ${PROM_URL_VPS}
+  grafana/loki:
+    enabled: false
+  internet:
+    enabled: false
+  docker/core:
+    enabled: false
+  kubernetes/core:
+    enabled: false
+  kubernetes/logs:
+    enabled: false
