@@ -138,7 +138,14 @@ services:
       - SECRET_MANAGER_TYPE=FILE
       - SECRET_MANAGER_DIRECTORY=/state
       - AUTH_TYPE=OIDC
-      - KEEP_OIDC_ISSUER=https://auth.${LAB_DOMAIN}/application/o/alerts/
+      # Keep's verifier strips ONE trailing slash from the issuer and then
+      # requires the token's `iss` to match it exactly; Authentik's `iss`
+      # always ends with a slash (…/application/o/alerts/). The doubled slash
+      # survives the strip, and the explicit JWKS URL keeps the backend off
+      # the discovery URL it would otherwise build from that value. The
+      # frontend keeps the plain issuer (NextAuth compares it with discovery).
+      - KEEP_OIDC_ISSUER=https://auth.${LAB_DOMAIN}/application/o/alerts//
+      - KEEP_OIDC_JWKS_URL=https://auth.${LAB_DOMAIN}/application/o/alerts/jwks/
       - KEEP_OIDC_CLIENT_ID=${KEEP_OIDC_CLIENT_ID}
       - KEEP_OIDC_ADMIN_ROLES=infra-admins
       - KEEP_OIDC_NOC_ROLES=observability
