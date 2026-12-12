@@ -42,7 +42,7 @@ t_health() {
   curl -fsS -m 5 "$KEEP/healthcheck" >/dev/null && ok "Keep API /healthcheck" || bad "Keep API"
   curl -fsS -m 5 "http://127.0.0.1:3005/api/health" >/dev/null && ok "Keep UI" || bad "Keep UI"
   curl -fsS -m 5 "$HOLMES/healthz" >/dev/null && ok "HolmesGPT /healthz" || bad "HolmesGPT"
-  curl -fsS -m 5 "$RELAY/healthz" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f"  relay: queue={d[\"queue\"]} model={d[\"model\"]} write_enabled={d[\"write_enabled\"]}")' && ok "relay /healthz" || bad "relay"
+  curl -fsS -m 5 "$RELAY/healthz" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("  relay: queue=%s model=%s write_enabled=%s" % (d["queue"], d["model"], d["write_enabled"]))' && ok "relay /healthz" || bad "relay"
   curl -fsS -m 5 -H "x-api-key: $KREAD" "$KEEP/metrics" | grep -q '^# ' && ok "Keep /metrics (noc key)" || bad "Keep /metrics"
   curl -fsS -m 5 "$RELAY/metrics" | grep -q triage_queue_depth && ok "relay /metrics" || bad "relay /metrics"
 }
@@ -52,9 +52,9 @@ t_reach() {
   X=(docker compose -p cn-alerts exec -T holmes sh -c)
   "${X[@]}" 'getent hosts prometheus.kaiser.lan' | grep -q 10.1.1.140 && ok ".lan resolves (TS_ACCEPT_DNS=false)" || bad ".lan does not resolve in the netns"
   "${X[@]}" 'curl -fsS -m 8 https://prometheus.kaiser.lan/-/ready' >/dev/null && ok "kaiser Prometheus over step-ca" || bad "kaiser Prometheus"
-  "${X[@]}" 'curl -fsS -m 8 https://loki.kaiser.lan/ready' >/dev/null && ok "kaiser Loki" || bad "kaiser Loki"
+  "${X[@]}" 'curl -fsS -m 8 https://loki.kaiser.lan/loki/api/v1/labels' >/dev/null && ok "kaiser Loki (labels API)" || bad "kaiser Loki"
   "${X[@]}" 'curl -fsS -m 8 http://100.64.0.1:9090/-/ready' >/dev/null && ok "VPS Prometheus (tag:triage ACL)" || bad "VPS Prometheus 100.64.0.1:9090 (ACL?)"
-  "${X[@]}" 'curl -fsS -m 8 http://100.64.0.1:3100/ready' >/dev/null && ok "VPS Loki (tag:svc ACL)" || bad "VPS Loki"
+  "${X[@]}" 'curl -fsS -m 8 http://100.64.0.1:3100/loki/api/v1/labels' >/dev/null && ok "VPS Loki (tag:svc ACL, labels API)" || bad "VPS Loki"
   if "${X[@]}" 'curl -sS -m 4 http://100.64.0.1:8888/ -o /dev/null' 2>/dev/null; then bad "ACL negative: 100.64.0.1:8888 answered"; else ok "ACL negative: unrelated VPS port refused"; fi
   "${X[@]}" 'curl -fsS -m 8 https://auth.lab.gn.al/-/health/live/' >/dev/null && ok "Authentik issuer over step-ca" || bad "auth.lab.gn.al"
   "${X[@]}" "curl -fsS -m 8 $(env_get ROUTER_URL)/health/liveliness" >/dev/null && ok "llmrouter" || bad "llmrouter"
