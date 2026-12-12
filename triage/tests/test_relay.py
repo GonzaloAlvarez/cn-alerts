@@ -87,6 +87,18 @@ def test_normalize_keep_drops_none_strings():
     assert n["plane"] == "" and n["agent"] == "" and n["status"] == "firing"
 
 
+def test_normalize_keep_parses_rendered_labels():
+    body = {"fingerprint": "dcb6", "name": "Watchdog", "status": "firing", "severity": "info", "description": "d",
+            "lastReceived": "2026-12-12T00:14:22.294Z", "startsAt": "None",
+            "labels": "{'agent': 'none', 'alertname': 'Watchdog', 'plane': 'kaiser', 'severity': 'info', 'site': 'kaiser'}",
+            "annotations": "{'summary': 'kaiser plane heartbeat (always firing)'}", "url": "None"}
+    n = Relay.normalize_keep(body)
+    assert n["plane"] == "kaiser" and n["agent"] == "none" and n["host"] == "" and n["summary"].startswith("kaiser plane")
+    assert n["startsAt"] == "2026-12-12T00:14:22.294Z" and n["url"] == ""
+    j = Relay.normalize_keep({**body, "labels": '{"host": "neptune", "stack": "cn-outline"}'})
+    assert j["host"] == "neptune" and j["stack"] == "cn-outline"
+
+
 # ── verdict parsing ─────────────────────────────────────────────────────────
 def test_parse_verdict_fenced_and_plain():
     v = parse_verdict({"analysis": "```json\n{\"summary\": \"ok\", \"probable_cause\": \"c\", \"evidence\": [\"e\"], \"suggested_action\": null, \"confidence\": 0.8, \"needs_human\": false}\n```"})

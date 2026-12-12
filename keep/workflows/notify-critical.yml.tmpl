@@ -21,13 +21,11 @@ workflow:
           from_email: "${SMTP_FROM}"
           from_name: "cn-alerts"
           to_email: "${ALERT_EMAIL}"
-          subject: "[{{ alert.status }}] {{ alert.name }} — {{ alert.host }} ({{ alert.plane }})"
+          subject: "[{{ alert.status }}] {{ alert.name }} ({{ alert.severity }})"
           body: |
-            {{ alert.name }} is {{ alert.status }} on {{ alert.host }} ({{ alert.plane }} plane, severity {{ alert.severity }}).
-
-            {{ alert.summary }}
+            {{ alert.name }} is {{ alert.status }} (severity {{ alert.severity }}).
+            Labels: {{ alert.labels }}
 
             {{ alert.description }}
 
             Keep: ${KEEP_PUBLIC_URL}/alerts/feed?fingerprint={{ alert.fingerprint }}
-            Triage: {{ alert.triage_status }} {{ alert.triage_summary }}

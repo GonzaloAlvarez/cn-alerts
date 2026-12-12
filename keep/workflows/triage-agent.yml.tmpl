@@ -21,19 +21,18 @@ workflow:
           headers:
             Content-Type: application/json
             X-Triage-Secret: "${TRIAGE_SECRET}"
+          # Keep's templating fails the action when a referenced attribute is
+          # missing (e.g. no `host` label), so only attributes every Prometheus
+          # alert carries are sent; host/stack/job/instance/plane/agent come
+          # from `labels`, which the relay parses.
           body:
             fingerprint: "{{ alert.fingerprint }}"
             name: "{{ alert.name }}"
             status: "{{ alert.status }}"
             severity: "{{ alert.severity }}"
-            plane: "{{ alert.plane }}"
-            host: "{{ alert.host }}"
-            instance: "{{ alert.instance }}"
-            stack: "{{ alert.stack }}"
-            job: "{{ alert.job }}"
-            agent: "{{ alert.agent }}"
-            summary: "{{ alert.summary }}"
             description: "{{ alert.description }}"
-            startsAt: "{{ alert.startsAt }}"
             lastReceived: "{{ alert.lastReceived }}"
-            url: "{{ alert.url }}"
+            startsAt: "{{ alert.startsAt }}"
+            labels: "{{ alert.labels }}"
+            annotations: "{{ alert.annotations }}"
+            url: "{{ alert.generatorURL }}"

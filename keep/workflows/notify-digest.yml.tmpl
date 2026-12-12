@@ -1,12 +1,16 @@
 # Hourly digest of warning alerts still firing (acknowledged alerts carry
 # status "acknowledged" in Keep, so `status == "firing"` already skips them).
-# Replaces the per-alert warning mails after phase 1b. Phase 1 verifies the
-# `if` expression against a real run (README §Verify).
+# Replaces the per-alert warning mails after phase 1b.
+#
+# DISABLED (2026-12-11): on Keep 0.55.0 this provisioned interval workflow ran
+# in a tight loop (2,450 executions in 30 minutes; last_execution_time stayed
+# at the epoch), so it is provisioned disabled until the scheduler behaviour is
+# understood. The `if` expression itself was verified ("0 > 0 evaluated to false").
 workflow:
   id: notify-digest
   name: notify-digest
   description: Hourly e-mail listing the warning alerts that are still firing and unacknowledged.
-  disabled: false
+  disabled: true
   triggers:
     - type: interval
       value: 3600
@@ -33,7 +37,7 @@ workflow:
             Warning alerts firing and unacknowledged (hourly digest):
 
             {{#steps.open-warnings.results}}
-            - {{ name }} — {{ host }} ({{ plane }}), since {{ lastReceived }} | triage: {{ triage_status }} {{ triage_summary }}
+            - {{ name }} ({{ severity }}) since {{ lastReceived }} — {{ labels }}
             {{/steps.open-warnings.results}}
 
             Console: ${KEEP_PUBLIC_URL}/alerts/feed

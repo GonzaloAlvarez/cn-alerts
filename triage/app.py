@@ -20,6 +20,7 @@ any Alertmanager can post its raw webhook to /alertmanager). The relay:
 """
 from __future__ import annotations
 
+import ast
 import hmac
 import json
 import logging
@@ -474,12 +475,31 @@ class Relay:
 
     # ── intake ──────────────────────────────────────────────────────────
     @staticmethod
+    def _as_dict(v: Any) -> dict:
+        """Keep renders dict attributes with str(); accept that, JSON, or a real dict."""
+        if isinstance(v, dict):
+            return v
+        if not isinstance(v, str) or not v.strip() or v.strip() in ("None", "null", "{}"):
+            return {}
+        for loader in (json.loads, ast.literal_eval):
+            try:
+                d = loader(v)
+                return d if isinstance(d, dict) else {}
+            except Exception:  # noqa: BLE001
+                continue
+        return {}
+
+    @staticmethod
     def normalize_keep(b: dict) -> dict:
         g = lambda k: (b.get(k) if b.get(k) not in (None, "None", "null") else "") or ""  # noqa: E731
-        return {"fingerprint": g("fingerprint"), "name": g("name"), "status": g("status").lower(), "severity": g("severity").lower(),
-                "plane": g("plane").lower(), "host": g("host"), "instance": g("instance"), "stack": g("stack"), "job": g("job"),
-                "agent": g("agent"), "summary": g("summary"), "description": g("description"), "startsAt": g("startsAt"),
-                "url": g("url"), "source": "keep"}
+        labels = {str(k).lower(): str(v) for k, v in Relay._as_dict(b.get("labels")).items()}
+        ann = {str(k).lower(): str(v) for k, v in Relay._as_dict(b.get("annotations")).items()}
+        lab = lambda k: str(g(k) or labels.get(k, ""))  # noqa: E731 — top-level wins, labels fill the gaps
+        return {"fingerprint": str(g("fingerprint")), "name": str(g("name") or labels.get("alertname", "")), "status": str(g("status")).lower(),
+                "severity": str(g("severity") or labels.get("severity", "")).lower(), "plane": lab("plane").lower(), "host": lab("host"),
+                "instance": lab("instance"), "stack": lab("stack"), "job": lab("job"), "agent": lab("agent"),
+                "summary": str(g("summary") or ann.get("summary", "")), "description": str(g("description") or ann.get("description", "")),
+                "startsAt": str(g("startsAt") or g("lastReceived")), "url": str(g("url")), "source": "keep"}
 
     @staticmethod
     def normalize_alertmanager(payload: dict) -> list[dict]:
