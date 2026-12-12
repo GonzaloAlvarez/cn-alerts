@@ -386,10 +386,16 @@ class Holmes:
         M_HOLMES.set(1 if ok else 0)
         return ok
 
-    def chat(self, ask: str, system: str, schema: dict) -> dict:
-        body = {"ask": ask, "model": self.model, "additional_system_prompt": system, "response_format": schema}
+    @staticmethod
+    def build_body(ask: str, system: str, model: str) -> dict:
+        # No `response_format`: LiteLLM refuses it together with tools
+        # ("Cannot use response_format or json_schema with tools"), so the
+        # verdict JSON is requested in the prompt and parsed by parse_verdict.
+        return {"ask": ask, "model": model, "additional_system_prompt": system}
+
+    def chat(self, ask: str, system: str, schema: dict | None = None) -> dict:
         headers = {"X-API-Key": self.key} if self.key else {}
-        r = httpx.post(f"{self.base}/api/chat", json=body, headers=headers, timeout=self.timeout)
+        r = httpx.post(f"{self.base}/api/chat", json=self.build_body(ask, system, self.model), headers=headers, timeout=self.timeout)
         r.raise_for_status()
         return r.json()
 
@@ -433,7 +439,10 @@ def parse_verdict(resp: dict) -> dict:
     if not isinstance(text, str):
         text = json.dumps(resp)[:2000]
     raw = text.strip()
-    if raw.startswith("```"):
+    blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.S)
+    if blocks:
+        raw = blocks[-1].strip()
+    elif raw.startswith("```"):
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
     try:
         v = json.loads(raw)
@@ -458,11 +467,21 @@ class Relay:
         self.runs_dir = cfg["state_dir"] / "runs"; self.runs_dir.mkdir(parents=True, exist_ok=True)
         self.audit = cfg["state_dir"] / "audit.jsonl"
         self.schema = json.loads(cfg["schema_path"].read_text()) if cfg["schema_path"].exists() else None
-        self.system_prompt = self._prompt("system.md")
+        self.system_prompt = self._prompt("system.md") + self._verdict_contract()
         self.started = now()
         for rid in self.state.recover_running():
             log.warning("run %s was interrupted by a restart", rid)
         M_QUEUE.set(self.state.queue_depth())
+
+    def _verdict_contract(self) -> str:
+        """The JSON verdict the model must end with, rendered from schema.json (tools and
+        response_format cannot be combined on this LLM path, so the schema travels in the prompt)."""
+        props = ((self.schema or {}).get("json_schema", {}).get("schema", {}).get("properties", {}))
+        lines = [f'  "{k}": {v.get("type")} — {v.get("description", "")}' for k, v in props.items()]
+        return ("\n\n## Output contract\nWhen you are done investigating, end your answer with ONE fenced ```json block containing exactly "
+                "these keys (no prose after it):\n" + "\n".join(lines) +
+                '\n`suggested_action` is either null or {"host","verb","args","why"} with a verb from the allowed write verbs. '
+                "Do not invent evidence; copy it from tool outputs.\n")
 
     def _prompt(self, name: str) -> str:
         p = self.cfg["prompts_dir"] / name

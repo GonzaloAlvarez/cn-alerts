@@ -107,6 +107,18 @@ def test_parse_verdict_fenced_and_plain():
     assert v["needs_human"] is True and v.get("_unstructured")
 
 
+def test_chat_body_has_no_response_format_and_contract_in_system():
+    from app import Holmes
+    b = Holmes.build_body("ask", "sys", "qwen4-minerva")
+    assert "response_format" not in b and b["model"] == "qwen4-minerva"
+    assert "Output contract" in relay.system_prompt and '"needs_human": boolean' in relay.system_prompt
+
+
+def test_parse_verdict_prefers_last_json_block():
+    text = "I checked things.\n```json\n{\"summary\": \"draft\"}\n```\nmore\n```json\n{\"summary\": \"final\", \"probable_cause\": \"x\", \"evidence\": [], \"suggested_action\": null, \"confidence\": 0.5, \"needs_human\": true}\n```"
+    assert parse_verdict({"analysis": text})["summary"] == "final"
+
+
 def test_build_ask_mentions_ssh_host():
     ask = relay.build_ask([alert(host="docs")], "alert")
     assert "Target host for SSH tools: kaiser" in ask
