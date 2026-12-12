@@ -40,7 +40,7 @@ Operator steps are marked **(op)**; everything else is `git pull && ./setup.sh`.
 3. **(op)** Secrets: fill `.env` from `.env.example` (API keys: `openssl rand -hex 24` each), `kauket add kaiser.cn_alerts_env ./alerts.env --dest /home/gonzalo/cn-alerts/.env --mode 0600`; the triage key `kauket add kaiser.cn_alerts_key_triage ~/.ssh/cn-alerts/triage --dest /home/gonzalo/cn-alerts/keys/triage --mode 0600` (public half is `host/triage.pub`).
 4. **(op)** DNS + ingress: `cn-dnsdhcpd/dns/records.tsv` (`alerts.lab.gn.al → 10.1.1.140`, `./seed-dns.sh`), `cn-home` `LAN_HOSTS` + the three routers in `traefik-lan/dynamic.yml.tmpl` (`./deploy`, recreate `traefik-lan`).
 5. On kaiser: `git clone … ~/cn-alerts && cd ~/cn-alerts && kauket get kaiser.cn_alerts_env && kauket get kaiser.cn_alerts_key_triage && ./setup.sh`, then `amun docker` (boot unit, reconcile cron, release check).
-6. Wire the Alertmanagers (see *Intake contract*), kaiser first, then the VPS. Watch `scripts/smoke.sh`.
+6. Wire the Alertmanagers (see *Intake contract*), kaiser first, then the VPS. Watch `scripts/smoke.sh`. Then `scripts/apply-rules.sh` creates the correlation rules (`keep/rules/*.json`: raidnas across planes, host down per host, alert storm) with the `admin-ops` key — custom roles and API keys cannot be created in the OSS UI under OIDC, so operator automation keys come from `KEEP_DEFAULT_API_KEYS`.
 7. Enrol hosts for the agent's read verbs: `host/enroll.sh -k ~/.ssh/cn-alerts/triage gonzalo@<host>` for kaiser, neptune, vulcan, pki, passwords, cerberus, infra, homeiot, printer (`rpid11.lan` first as the testbed).
 
 ## Deploy
@@ -87,7 +87,7 @@ Keep API keys (`KEEP_DEFAULT_API_KEYS`): `am-kaiser`, `am-vps`, `am-cluster` (we
 - **cooldown** 6 h per fingerprint (2 h for probe alerts), **max 6 runs/hour**, **storm collapse** ≥5 distinct alerts in 10 min → one incident run, **correlate** (raidnas from both planes → one run per 30 min).
 - **minerva only**: before each run a one-token completion goes through the router row; if minerva is off the alert is `triage_status=skipped` and re-checked every 15 min for up to 12 h while it keeps firing. No other model is ever used.
 
-Enrichment fields written on the Keep alert: `triage_status` (queued|running|done|skipped|none|grouped:<run>|collapsed|error|abandoned), `triage_summary`, `triage_cause`, `triage_evidence`, `triage_action` (suggested, never executed), `triage_needs_human`, `triage_confidence`, `triage_model`, `triage_run`, `triage_tool_calls`, `triage_duration_s`, `triage_reason`, `triage_at`. Add them as columns in the Keep alert table.
+Enrichment fields written on the Keep alert: `triage_status` (queued|running|done|skipped|none|grouped:<run>|collapsed|error|abandoned), `triage_summary`, `triage_cause`, `triage_evidence`, `triage_action` (suggested, never executed), `triage_needs_human`, `triage_confidence`, `triage_model`, `triage_run`, `triage_tool_calls`, `triage_duration_s`, `triage_reason`, `triage_at`. Show them in the Feed with the column picker (gear icon above the alert table): tick `triage_status` and `triage_summary`.
 
 ## What the agent can do (and cannot)
 
@@ -143,4 +143,4 @@ Restore: `kauket get` both secrets; `./setup.sh` once (empty Keep boots); `docke
 
 ## Repository layout
 
-`docker-compose.yml`, `setup.sh`, `resiliency.yml`, `.env.example` · `keep/workflows/*.yml.tmpl` (triage-agent, notify-critical, notify-digest) · `holmes/` (`config.yaml.tmpl`, `model_list.yaml.tmpl`, `toolsets/homelab.yaml`, `bin/hl`, `skills/*/SKILL.md`) · `triage/` (`app.py`, `policy.yml`, `prompts/`, `schema.json`, `Dockerfile`, `tests/`) · `host/` (`triage-cmd`, `enroll.sh`, `triage.pub`, `known_hosts`) · `scripts/` (`smoke.sh`, `update-check.sh`) · `promtail/promtail.yml`.
+`docker-compose.yml`, `setup.sh`, `resiliency.yml`, `.env.example` · `keep/workflows/*.yml.tmpl` (triage-agent, notify-critical, notify-digest) · `holmes/` (`config.yaml.tmpl`, `model_list.yaml.tmpl`, `toolsets/homelab.yaml`, `bin/hl`, `skills/*/SKILL.md`) · `triage/` (`app.py`, `policy.yml`, `prompts/`, `schema.json`, `Dockerfile`, `tests/`) · `host/` (`triage-cmd`, `enroll.sh`, `triage.pub`, `known_hosts`) · `keep/rules/*.json` (correlation rules as code) · `scripts/` (`smoke.sh`, `update-check.sh`, `apply-rules.sh`) · `promtail/promtail.yml`.
