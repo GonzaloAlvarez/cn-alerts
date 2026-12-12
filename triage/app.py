@@ -73,7 +73,7 @@ CFG = {
     "run_timeout_min": _envf("TRIAGE_RUN_TIMEOUT_MIN", 20),
     "defer_recheck_min": _envf("TRIAGE_DEFER_RECHECK_MIN", 15),
     "defer_max_h": _envf("TRIAGE_DEFER_MAX_HOURS", 12),
-    "watchdog_stale_min": _envf("TRIAGE_WATCHDOG_STALE_MIN", 15),
+    "watchdog_stale_min": _envf("TRIAGE_WATCHDOG_STALE_MIN", 25),
     "write_enabled": _env("TRIAGE_WRITE_ENABLED", "false").lower() == "true",
     "smtp_host": _env("SMTP_HOST"), "smtp_port": int(_envf("SMTP_PORT", 587)),
     "smtp_from": _env("SMTP_FROM"), "smtp_user": _env("SMTP_USERNAME"),
@@ -288,8 +288,9 @@ class State:
         return ids
 
     # watchdog
-    def watchdog_seen(self, plane: str) -> None:
-        self.q("INSERT INTO watchdog VALUES (?,?,0) ON CONFLICT(plane) DO UPDATE SET last_seen=excluded.last_seen", plane, now())
+    def watchdog_seen(self, plane: str, ts: float | None = None) -> None:
+        ts = ts or now()
+        self.q("INSERT INTO watchdog VALUES (?,?,0) ON CONFLICT(plane) DO UPDATE SET last_seen=MAX(watchdog.last_seen, excluded.last_seen)", plane, ts)
 
     def watchdog_rows(self) -> dict[str, tuple[float, int]]:
         return {p: (ls, n) for p, ls, n in self.q("SELECT plane, last_seen, notified FROM watchdog")}
@@ -352,6 +353,22 @@ class Keep:
         except Exception as e:  # noqa: BLE001
             M_KEEP.set(0); log.warning("keep status failed: %s", e)
         return None
+
+    def watchdog_times(self) -> dict[str, float]:
+        """plane → epoch of the Watchdog alert's lastReceived. Alertmanager re-posts the
+        heartbeat every repeat_interval; Keep dedups those events (no workflow run) but
+        updates lastReceived, so polling is the reliable way to see a plane's pulse."""
+        out: dict[str, float] = {}
+        for a in self.firing("Watchdog"):
+            if a.get("name") != "Watchdog" or not a.get("plane"):
+                continue
+            raw = str(a.get("lastReceived") or "")
+            try:
+                ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            out[str(a["plane"]).lower()] = max(out.get(str(a["plane"]).lower(), 0), ts)
+        return out
 
     def firing(self, flt: str = "") -> list[dict]:
         if not self.rkey:
@@ -592,7 +609,10 @@ class Relay:
                 self.keep.enrich(fp, {"triage_status": "queued", "triage_reason": "minerva is back", "triage_at": iso()})
             else:
                 self.state.bump_deferred(fp, self.cfg["defer_recheck_min"] * 60)
-        # watchdog: a plane whose Watchdog alert stopped arriving is a dead plane (or a dead webhook path)
+        # watchdog: a plane whose Watchdog alert stopped arriving is a dead plane (or a dead webhook path).
+        # The pulse comes from Keep's lastReceived (dedup swallows the re-posted events).
+        for plane, ts in self.keep.watchdog_times().items():
+            self.state.watchdog_seen(plane, ts)
         rows = self.state.watchdog_rows()
         stale = self.cfg["watchdog_stale_min"] * 60
         for plane in self.policy.planes:

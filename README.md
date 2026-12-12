@@ -71,7 +71,7 @@ Relay transcripts: `data/triage/runs/<run>.json` (also `GET /runs/<id>`); audit:
 
 ## Intake contract (what each plane sends)
 
-Alertmanager → `POST https://alerts.lab.gn.al/v2/alerts/event/prometheus`, basic auth `api_key:<plane key>`, `send_resolved: true`. Each plane's Prometheus carries `external_labels: {plane: kaiser|vps|cluster}` and an always-firing `Watchdog` rule (`vector(1)`, `agent: none`): the relay mails when a plane's Watchdog stops arriving (15 min).
+Alertmanager → `POST https://alerts.lab.gn.al/v2/alerts/event/prometheus`, basic auth `api_key:<plane key>`, `send_resolved: true`. Each plane's Prometheus carries `external_labels: {plane: kaiser|vps|cluster}` and an always-firing `Watchdog` rule (`vector(1)`, `agent: none`): the relay mails when a plane's Watchdog stops arriving (25 min; the keep route re-posts every 10 min).
 
 Phase 1 (parallel): the existing e-mail route first with `continue: true`, then the `keep` route. Phase 1b (cutover): default receiver `keep`, `group_by: [alertname, host]`, `group_wait 15s / group_interval 1m / repeat_interval 1h`, and e-mail **only** for `KeepWebhookFailing|KeepDown`. The kaiser Alertmanager needs the step-ca root (`tls_config.ca_file`); the VPS one reaches the name through MagicDNS → traefik-lab (LE); the cluster's needs the CA as a secret (later phase).
 

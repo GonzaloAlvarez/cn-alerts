@@ -66,6 +66,20 @@ def test_ingest_policy_none_and_watchdog():
     assert "vps" in relay.state.watchdog_rows()
 
 
+def test_watchdog_seen_keeps_max_and_keep_poll_parses():
+    relay.state.watchdog_seen("kaiser", 1000.0)
+    relay.state.watchdog_seen("kaiser", 500.0)
+    assert relay.state.watchdog_rows()["kaiser"][0] == 1000.0
+    import app as m
+    orig = m.Keep.firing
+    m.Keep.firing = lambda self, flt="": [{"name": "Watchdog", "plane": "vps", "lastReceived": "2026-12-12T00:14:22.294Z"}, {"name": "Other", "plane": "vps", "lastReceived": "x"}]
+    try:
+        t = relay.keep.watchdog_times()
+    finally:
+        m.Keep.firing = orig
+    assert list(t) == ["vps"] and int(t["vps"]) == 1797034462
+
+
 def test_storm_counter_and_cooldown():
     for i in range(3):
         relay.ingest(alert(fingerprint=f"fp-storm-{i}", name=f"X{i}"))
