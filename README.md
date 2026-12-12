@@ -133,6 +133,7 @@ Restore: `kauket get` both secrets; `./setup.sh` once (empty Keep boots); `docke
 
 - `TRAEFIK DEFAULT CERT` on `alerts.lab.gn.al` → step-ca HTTP-01 failed: the name must be in Technitium **and** a pfSense override (cn-home `LAN_HOSTS`).
 - Login works but Keep says 403 → the user has no `infra-admins`/`observability` group (Keep has no default role by design).
+- Login loops back to the sign-in page and the backend logs `Invalid token: Invalid issuer` → the backend's `KEEP_OIDC_ISSUER` must keep its **doubled** trailing slash (Keep strips one; Authentik's `iss` ends with a slash) and `KEEP_OIDC_JWKS_URL` must be set; the frontend uses the plain issuer. Stale browser cookies from the loop clear themselves on the next successful sign-in.
 - `triage_status=skipped … minerva unreachable` → normal when minerva sleeps; the relay retries (`/state` → `deferred`). The router row `qwen4-minerva` never falls back by decision.
 - Alertmanager logs `401` on the webhook → the plane's key in `KEEP_DEFAULT_API_KEYS` and `KEEP_WEBHOOK_KEY` on that plane differ.
 - A workflow does not fire → `keep-backend` logs at start list the provisioned workflows; `docker compose restart keep-backend` re-provisions `/workflows`.
