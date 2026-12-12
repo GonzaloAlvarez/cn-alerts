@@ -1,0 +1,15 @@
+{
+  "ruleName": "alert storm (5+ in 10 min)",
+  "celQuery": "source.contains(\"prometheus\") && name != \"Watchdog\"",
+  "sqlQuery": {"sql": "(source is not null)", "params": {}},
+  "timeframeInSeconds": 600,
+  "timeUnit": "minutes",
+  "groupingCriteria": [],
+  "groupDescription": "Many alerts at once (power outage, network event): one incident; the triage relay already investigates a storm as one run.",
+  "requireApprove": false,
+  "resolveOn": "all_resolved",
+  "createOn": "any",
+  "incidentNameTemplate": "alert storm",
+  "incidentPrefix": "STORM",
+  "threshold": 5
+}

@@ -156,7 +156,7 @@ services:
       # (webhook = write:alert, noc = read:*). One key per Alertmanager so a
       # plane can be revoked alone; the relay writes with `triage`, reads with
       # `triage-read`; the VPS scrape of /metrics uses `metrics`.
-      - KEEP_DEFAULT_API_KEYS=am-kaiser:webhook:${KEEP_KEY_AM_KAISER},am-vps:webhook:${KEEP_KEY_AM_VPS},am-cluster:webhook:${KEEP_KEY_AM_CLUSTER},triage:webhook:${KEEP_KEY_TRIAGE},triage-read:noc:${KEEP_KEY_TRIAGE_READ},metrics:noc:${KEEP_KEY_METRICS}
+      - KEEP_DEFAULT_API_KEYS=am-kaiser:webhook:${KEEP_KEY_AM_KAISER},am-vps:webhook:${KEEP_KEY_AM_VPS},am-cluster:webhook:${KEEP_KEY_AM_CLUSTER},triage:webhook:${KEEP_KEY_TRIAGE},triage-read:noc:${KEEP_KEY_TRIAGE_READ},metrics:noc:${KEEP_KEY_METRICS},admin-ops:admin:${KEEP_KEY_ADMIN}
       - KEEP_WORKFLOWS_DIRECTORY=/workflows
       - KEEP_METRICS=true
       - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus

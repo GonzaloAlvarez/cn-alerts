@@ -1,0 +1,15 @@
+{
+  "ruleName": "host down (target + probes per host)",
+  "celQuery": "name in [\"PrometheusTargetDown\", \"BlackboxProbeFailed\", \"TailnetIngressProbeFailed\", \"CerberusLanScrapeDown\"]",
+  "sqlQuery": {"sql": "(name in (:name_1, :name_2, :name_3, :name_4))", "params": {"name_1": "PrometheusTargetDown", "name_2": "BlackboxProbeFailed", "name_3": "TailnetIngressProbeFailed", "name_4": "CerberusLanScrapeDown"}},
+  "timeframeInSeconds": 900,
+  "timeUnit": "minutes",
+  "groupingCriteria": ["host"],
+  "groupDescription": "A dead host raises a target-down and a probe-failed per service; one incident per host.",
+  "requireApprove": false,
+  "resolveOn": "all_resolved",
+  "createOn": "any",
+  "incidentNameTemplate": "host down: {{ alert.host }}",
+  "incidentPrefix": "HOST",
+  "threshold": 2
+}

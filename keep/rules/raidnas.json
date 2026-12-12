@@ -1,0 +1,15 @@
+{
+  "ruleName": "raidnas (both planes)",
+  "celQuery": "name in [\"RaidnasSnmpDown\", \"RaidnasUnreachable\", \"RaidnasScrapeDurationHigh\"]",
+  "sqlQuery": {"sql": "(name in (:name_1, :name_2, :name_3))", "params": {"name_1": "RaidnasSnmpDown", "name_2": "RaidnasUnreachable", "name_3": "RaidnasScrapeDurationHigh"}},
+  "timeframeInSeconds": 1800,
+  "timeUnit": "minutes",
+  "groupingCriteria": [],
+  "groupDescription": "The NAS is watched by the kaiser plane (SNMP) and the VPS plane (reachability); one incident instead of two or three.",
+  "requireApprove": false,
+  "resolveOn": "all_resolved",
+  "createOn": "any",
+  "incidentNameTemplate": "raidnas unreachable",
+  "incidentPrefix": "NAS",
+  "threshold": 1
+}
