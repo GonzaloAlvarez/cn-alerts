@@ -400,6 +400,8 @@ services:
       - POSTGRES_PASSWORD=${KEEP_DB_PASSWORD}
       - POSTGRES_EXTRA_OPTS=--format=custom --compress=6
       - SCHEDULE=@every 12h
+      # a dump on every (re)start so offen never ships an empty backups/ tree
+      - BACKUP_ON_START=TRUE
       - BACKUP_KEEP_DAYS=14
       - BACKUP_KEEP_WEEKS=8
       - BACKUP_KEEP_MONTHS=6
