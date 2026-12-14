@@ -20,6 +20,7 @@ def alert(**kw):
 @pytest.mark.parametrize("name,expected", [
     ("PrometheusTargetDown", "investigate"), ("SmsPhoneSilent", "none"), ("SmsArchiveDown", "none"),
     ("AgentTokenExpiringSoon", "none"), ("TailnetCertExpiringSoon", "none"), ("GitLabUpdateAvailable", "none"),
+    ("GitLabPatchAvailable", "none"), ("GitLabMirrorTokenExpiring", "none"), ("GitLabMirrorPublicOnly", "none"),
     ("PrinterTonerLow", "none"), ("PiUndervoltage", "none"), ("SmartFailingDrive", "none"), ("DiskSpaceLow", "none"),
     ("NeptuneHomeFilling", "none"), ("Watchdog", "none"), ("KeepDown", "none"), ("BlackboxProbeFailed", "investigate"),
     ("CertExpired", "investigate"), ("GitLabDown", "investigate"),

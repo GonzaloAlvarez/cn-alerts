@@ -19,7 +19,8 @@ humans_only:
   - '^Sms'
   - '^AgentToken'
   - '^TailnetCertExpiringSoon$'
-  - 'GitLab.*(Update|Token|PublicOnly)'
+  # the real rule names: GitLabPatchAvailable, GitLabMirrorTokenExpiring, GitLabMirrorPublicOnly
+  - 'GitLab.*(Update|PatchAvailable|Token|PublicOnly)'
   - '^Printer(Toner|Drum|Needs|Replacement)'
   - '^Pi(Undervoltage|Throttled)'
   - '^(SmartFailingDrive|VulcanDriveSectorErrors)$'
