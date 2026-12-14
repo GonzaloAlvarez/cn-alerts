@@ -194,6 +194,13 @@ services:
     image: us-central1-docker.pkg.dev/keephq/keep/keep-ui:0.55.0
     network_mode: "service:ts-alerts"
     environment:
+      # Next.js' standalone server binds $HOSTNAME, and Docker sets that to the
+      # sidecar's hostname, which /etc/hosts maps to the bridge address only.
+      # Without this the UI answers the LAN publish (DNAT to the bridge
+      # address) but refuses the tailnet address (traefik-lab, the Consul
+      # check) and loopback (the healthcheck below, so the reconciler
+      # recreated the container every ten minutes: 2026-12-11 to 12-14).
+      - HOSTNAME=0.0.0.0
       - API_URL=http://127.0.0.1:8080
       - NEXTAUTH_URL=https://alerts.${LAB_DOMAIN}
       - NEXTAUTH_SECRET=${NEXTAUTH_SECRET}
@@ -215,7 +222,10 @@ services:
     labels:
       - com.centurylinklabs.watchtower.enable=false
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))\""]
+      # redirect:'manual': unauthenticated, the UI answers 307 to the canonical
+      # sign-in URL. Following it would make this container's health depend on
+      # traefik-lan and the step-ca leaf; the 307 itself proves Next.js serves.
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health',{redirect:'manual'}).then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))\""]
       interval: 30s
       timeout: 10s
       retries: 5
